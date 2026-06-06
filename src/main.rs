@@ -1,3 +1,5 @@
+use std::process;
+
 use clap::Parser;
 
 use ccdown::cli::Commands;
@@ -56,6 +58,31 @@ async fn main() {
                         eprintln!("Error downloading paths: {}", e);
                     }
                 };
+            }
+        }
+        Some(Commands::FetchRecord {
+            file_path,
+            offset,
+            output,
+            retries,
+            max_bytes,
+        }) => {
+            let options = download::RecordOptions {
+                max_bytes: *max_bytes,
+                max_retries: *retries,
+                base_url: None,
+            };
+            match download::fetch_record(file_path, *offset, &options).await {
+                Ok(record) => {
+                    if let Err(e) = std::fs::write(output, &record.body) {
+                        eprintln!("Error writing output: {}", e);
+                        process::exit(1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Error fetching record: {}", e);
+                    process::exit(1);
+                }
             }
         }
         None => {

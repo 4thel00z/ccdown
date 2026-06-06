@@ -66,6 +66,29 @@ pub enum Commands {
         #[arg(short, long)]
         strict: bool,
     },
+
+    /// Fetch a single WARC record by byte offset (Range request)
+    FetchRecord {
+        /// WARC path within the crawl bucket, e.g. crawl-data/CC-MAIN-2025-08/.../x.warc.gz
+        #[arg(value_name = "FILE_PATH")]
+        file_path: String,
+
+        /// Byte offset of the record within the .warc.gz
+        #[arg(value_name = "OFFSET")]
+        offset: u64,
+
+        /// Write the record body (e.g. the PDF) to this file
+        #[arg(short, long, value_name = "OUTPUT")]
+        output: PathBuf,
+
+        /// Maximum number of retries
+        #[arg(short, long, default_value = "10")]
+        retries: usize,
+
+        /// Maximum record size in bytes
+        #[arg(long, default_value = "104857600")]
+        max_bytes: u64,
+    },
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
