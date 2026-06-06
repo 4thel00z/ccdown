@@ -76,6 +76,27 @@ ccdown download -p -t 5 ./paths/warc.paths.gz ./data
 
 > **Note:** Keep threads at 10 or below. Too many concurrent requests will get you `403`'d by the server, and those errors are unrecoverable.
 
+### Fetch a single WARC record
+
+Fetch one record by byte offset (e.g. a PDF pointed at by a columnar-index or
+[FinePDFs](https://huggingface.co/datasets/HuggingFaceFW/finepdfs) row) without
+downloading the whole WARC. Sends an HTTP Range request and stops after one
+gzip member:
+
+```bash
+ccdown fetch-record crawl-data/CC-MAIN-2025-08/segments/.../x.warc.gz 12345 -o out.pdf
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `-o` | Write the record body to this file | required |
+| `-r` | Max retries | `10` |
+| `--max-bytes` | Size cap (compressed and decompressed) | `104857600` (100 MiB) |
+
+The library API is `ccdown::fetch_record(file_path, offset, &RecordOptions)`,
+returning WARC headers, HTTP headers, and the body. Targets `WARC-Type: response`
+records. (Python bindings for this are not exposed yet.)
+
 <details>
 <summary>Python bindings</summary>
 
