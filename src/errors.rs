@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn from_io_error() {
-        let io_err = std::io::Error::new(std::io::ErrorKind::Other, "io fail");
+        let io_err = std::io::Error::other("io fail");
         let err: DownloadError = io_err.into();
         assert!(matches!(err, DownloadError::Tokio(_)));
     }

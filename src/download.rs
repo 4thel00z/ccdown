@@ -1,12 +1,14 @@
 use flate2::read::GzDecoder;
+use futures::StreamExt;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use regex::Regex;
 use reqwest::{Client, Url, header};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_retry::{Jitter, RetryTransientMiddleware, policies::ExponentialBackoff};
 use std::{
+    collections::HashMap,
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
     process, str,
     sync::Arc,
@@ -395,11 +397,154 @@ pub async fn download(options: DownloadOptions<'_>) -> Result<(), DownloadError>
     Ok(())
 }
 
+// ── fetch_record: single WARC record range fetch ──────────────────────────────
+
+pub struct RecordOptions {
+    /// Politeness cap on compressed AND decompressed record size.
+    pub max_bytes: u64,
+    pub max_retries: usize,
+    pub base_url: Option<String>,
+}
+
+impl Default for RecordOptions {
+    fn default() -> Self {
+        RecordOptions {
+            max_bytes: 100 * 1024 * 1024,
+            max_retries: 10,
+            base_url: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct WarcRecord {
+    /// Header names lowercased.
+    pub warc_headers: HashMap<String, String>,
+    pub http_headers: HashMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+/// Fetch a single WARC record by byte offset using an HTTP Range request.
+/// Reads exactly one gzip member (WARC records in .warc.gz are independent
+/// members) and aborts the transfer as soon as it is complete.
+pub async fn fetch_record(
+    file_path: &str,
+    offset: u64,
+    options: &RecordOptions,
+) -> Result<WarcRecord, DownloadError> {
+    let client = new_client(options.max_retries)?;
+    let base = options.base_url.as_deref().unwrap_or(BASE_URL);
+    let url = Url::parse(base)?.join(file_path)?;
+
+    let response = client
+        .get(url.clone())
+        .header(header::RANGE, format!("bytes={offset}-"))
+        .send()
+        .await?;
+    let status = response.status();
+    if matches!(status.as_u16(), 401 | 403 | 404) {
+        return Err(DownloadError::Unrecoverable(status.as_u16(), url.to_string()));
+    }
+    if !status.is_success() {
+        return Err(DownloadError::Custom(format!("HTTP {status} for {url}")));
+    }
+
+    let mut compressed: Vec<u8> = Vec::new();
+    let mut last_attempt = 0usize;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        compressed.extend_from_slice(&chunk);
+        if compressed.len() as u64 > options.max_bytes {
+            return Err(DownloadError::Custom(format!(
+                "record {file_path}@{offset} exceeds max_bytes={}",
+                options.max_bytes
+            )));
+        }
+        // Attempt a full-member decode every 256 KiB of new data.
+        if compressed.len() - last_attempt >= 256 * 1024 {
+            last_attempt = compressed.len();
+            if let Some(member) = try_decode_member(&compressed, options.max_bytes)? {
+                return parse_warc(&member);
+            }
+        }
+    }
+    match try_decode_member(&compressed, options.max_bytes)? {
+        Some(member) => parse_warc(&member),
+        None => Err(DownloadError::Custom(format!(
+            "truncated gzip member for {file_path}@{offset}"
+        ))),
+    }
+}
+
+/// Try to decode ONE complete gzip member. Ok(None) = need more input.
+fn try_decode_member(buf: &[u8], max_bytes: u64) -> Result<Option<Vec<u8>>, DownloadError> {
+    let mut decoder = GzDecoder::new(buf);
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        match decoder.read(&mut chunk) {
+            Ok(0) => return Ok(Some(out)),
+            Ok(n) => {
+                out.extend_from_slice(&chunk[..n]);
+                if out.len() as u64 > max_bytes {
+                    return Err(DownloadError::Custom(
+                        "decompressed record exceeds max_bytes".to_string(),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(e) => return Err(DownloadError::Tokio(e)),
+        }
+    }
+}
+
+fn parse_warc(record: &[u8]) -> Result<WarcRecord, DownloadError> {
+    let warc_end = find_double_crlf(record)
+        .ok_or_else(|| DownloadError::Custom("missing WARC header terminator".to_string()))?;
+    let warc_headers = parse_headers(&record[..warc_end]);
+    let block_len: usize = warc_headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| DownloadError::Custom("missing WARC Content-Length".to_string()))?;
+    let block_start = warc_end + 4;
+    let block = record
+        .get(block_start..block_start + block_len)
+        .ok_or_else(|| {
+            DownloadError::Custom("WARC block shorter than Content-Length".to_string())
+        })?;
+    let http_end = find_double_crlf(block)
+        .ok_or_else(|| DownloadError::Custom("missing HTTP header terminator".to_string()))?;
+    let http_headers = parse_headers(&block[..http_end]);
+    Ok(WarcRecord {
+        warc_headers,
+        http_headers,
+        body: block[http_end + 4..].to_vec(),
+    })
+}
+
+fn find_double_crlf(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+/// Parse "Name: value" lines; names lowercased, first line (version/status) skipped.
+fn parse_headers(buf: &[u8]) -> HashMap<String, String> {
+    String::from_utf8_lossy(buf)
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            Some((name.trim().to_lowercase(), value.trim().to_string()))
+        })
+        .collect()
+}
+
+// ── unit tests ────────────────────────────────────────────────────────────────
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde::Deserialize;
-    use std::collections::HashMap;
 
     #[derive(Deserialize, Debug)]
     pub struct HeadersEcho {
