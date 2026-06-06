@@ -42,3 +42,6 @@ Cargo.lock
 
 # Project specific files
 test-download
+
+# cargo target symlink (shared target dir)
+target
