@@ -103,3 +103,25 @@ async fn unrecoverable_status_is_reported() {
         .unwrap_err();
     assert!(err.is_unrecoverable());
 }
+
+#[tokio::test]
+async fn sends_range_header_for_nonzero_offset() {
+    let body = b"%PDF-1.4 at offset";
+    let payload = warc_gz_member(body);
+
+    let server = MockServer::start().await;
+    // The mock only matches requests that carry the exact Range header.
+    // An unmatched request returns 404, which makes fetch_record fail —
+    // so the header match is verified implicitly by the successful return.
+    Mock::given(method("GET"))
+        .and(path("/off.warc.gz"))
+        .and(header("Range", "bytes=12345-"))
+        .respond_with(ResponseTemplate::new(206).set_body_bytes(payload))
+        .mount(&server)
+        .await;
+
+    let record = fetch_record("off.warc.gz", 12345, &opts(&server.uri()))
+        .await
+        .unwrap();
+    assert_eq!(record.body, body);
+}

@@ -427,6 +427,11 @@ pub struct WarcRecord {
 /// Fetch a single WARC record by byte offset using an HTTP Range request.
 /// Reads exactly one gzip member (WARC records in .warc.gz are independent
 /// members) and aborts the transfer as soon as it is complete.
+///
+/// This function targets `WARC-Type: response` records.  Records that do not
+/// contain an HTTP block (e.g. `WARC-Type: warcinfo`, `resource`, etc.) will
+/// fail with "missing HTTP header terminator" because the parser expects an
+/// HTTP response block inside the WARC block.
 pub async fn fetch_record(
     file_path: &str,
     offset: u64,
@@ -450,7 +455,11 @@ pub async fn fetch_record(
     }
 
     let mut compressed: Vec<u8> = Vec::new();
-    let mut last_attempt = 0usize;
+    // Geometric retry schedule: attempt decode at 256 KiB, then double the
+    // threshold after each failed attempt.  This bounds total decode work at
+    // O(n) instead of the O(n²) that a fixed interval would produce for large
+    // records.
+    let mut next_attempt: usize = 256 * 1024;
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
@@ -461,12 +470,13 @@ pub async fn fetch_record(
                 options.max_bytes
             )));
         }
-        // Attempt a full-member decode every 256 KiB of new data.
-        if compressed.len() - last_attempt >= 256 * 1024 {
-            last_attempt = compressed.len();
+        // Attempt a full-member decode when we cross the next threshold; on
+        // failure double the threshold so successive attempts are O(n) total.
+        if compressed.len() >= next_attempt {
             if let Some(member) = try_decode_member(&compressed, options.max_bytes)? {
                 return parse_warc(&member);
             }
+            next_attempt = compressed.len() * 2;
         }
     }
     match try_decode_member(&compressed, options.max_bytes)? {
