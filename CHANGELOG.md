@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/4thel00z/ccdown/compare/v0.6.5...v0.7.0) - 2026-06-06
+
+### Added
+
+- fetch-record CLI subcommand
+- fetch_record — single WARC record range fetch
+
+### Fixed
+
+- use trusted publishing (OIDC) for PyPI
+
+### Other
+
+- Merge origin/main (release-plz v0.6.5) — keep 0.7.0
+- never track the target symlink
+- bump to 0.7.0, document fetch-record
+- fetch_record doc note, geometric decode schedule, offset test
+
 ## [0.6.5](https://github.com/4thel00z/ccdown/compare/v0.6.4...v0.6.5) - 2026-04-01
 
 ### Other
